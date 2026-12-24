@@ -783,9 +783,9 @@ void Spell::EffectDummy(SpellEffIndex effIndex)
     // pet auras
     if (unitCaster)
     {
-        if (PetAura const* petSpell = sSpellMgr->GetPetAura(m_spellInfo->Id, effIndex))
+        if (sSpellMgr->GetPetAura(m_spellInfo->Id, effIndex))
         {
-            unitCaster->AddPetAura(petSpell);
+            unitCaster->AddPetAura(m_spellInfo->Id, effIndex);
             return;
         }
     }
@@ -3450,11 +3450,6 @@ void Spell::EffectSummonPet(SpellEffIndex effIndex)
     // pet should have full health
     pet->SetHealth(pet->GetMaxHealth());
 
-    // generate new name for summon pet
-    std::string new_name = sObjectMgr->GeneratePetName(petentry);
-    if (!new_name.empty())
-        pet->SetName(new_name);
-
     // ExecuteLogEffectSummonObject(effectInfo->EffectIndex, pet);
 }
 
@@ -3946,13 +3941,23 @@ void Spell::EffectInterruptCast(SpellEffIndex effIndex)
                     && ((i == CURRENT_GENERIC_SPELL && curSpellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT)
                         || (i == CURRENT_CHANNELED_SPELL && curSpellInfo->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT)))
             {
-                if (m_originalCaster)
+                bool const lockSchool = m_originalCaster;
+                int32 duration = 0;
+                if (lockSchool)
                 {
-                    int32 duration = m_originalCaster->ModSpellDuration(m_spellInfo, unitTarget, m_originalCaster->CalcSpellDuration(m_spellInfo), false, 1 << effIndex);
-                    unitTarget->GetSpellHistory()->LockSpellSchool(curSpellInfo->GetSchoolMask(), duration/*spellInfo->GetDuration()*/);
+                    duration = m_originalCaster->ModSpellDuration(m_spellInfo, unitTarget,
+                        m_originalCaster->CalcSpellDuration(m_spellInfo), false, 1 << effIndex);
+                    // creature scripts ask for the lock while the interrupt runs
+                    unitTarget->GetSpellHistory()->SetSchoolLockout(curSpellInfo->GetSchoolMask(), duration);
                 }
+
                 ExecuteLogEffectInterruptCast(effIndex, unitTarget, curSpellInfo->Id);
                 unitTarget->InterruptSpell(CurrentSpellTypes(i), false);
+
+                // after the interrupt: it makes the client drop the cooldown of a spell with an event cooldown, and for
+                // a channel it resets the one here too
+                if (lockSchool)
+                    unitTarget->GetSpellHistory()->LockSpellSchool(curSpellInfo->GetSchoolMask(), duration);
             }
         }
     }
@@ -4428,10 +4433,7 @@ void Spell::EffectSummonPlayer(SpellEffIndex /*effIndex*/)
     if (unitTarget->HasAura(23445))
         return;
 
-    float x, y, z;
-    unitCaster->GetPosition(x, y, z);
-
-    player->SetSummonPoint(unitCaster->GetMapId(), x, y, z);
+    player->SetSummonPoint(unitCaster);
 
     WorldPacket data(SMSG_SUMMON_REQUEST, 8 + 4 + 4);
     data << unitCaster->GetGUID();                                // summoner guid
@@ -6286,9 +6288,7 @@ void Spell::SummonGuardian(uint32 i, uint32 entry, SummonPropertiesEntry const* 
     if (!caster)
         return;
 
-    if (caster->IsTotem())
-        caster = caster->ToTotem()->GetOwner();
-    else if (caster->IsPet())
+    if (caster->IsPet())
         if (Unit* owner = caster->GetOwner())
             caster = owner;
 
@@ -6691,9 +6691,7 @@ void Spell::EffectSummonRaFFriend(SpellEffIndex  /*effIndex*/)
         return;
     }
 
-    float x, y, z;
-    unitCaster->GetPosition(x, y, z);
-    unitTarget->ToPlayer()->SetSummonPoint(unitCaster->GetMapId(), x, y, z);
+    player->SetSummonPoint(unitCaster);
     WorldPacket data(SMSG_SUMMON_REQUEST, 8 + 4 + 4);
     data << unitCaster->GetGUID();
     data << uint32(unitCaster->GetZoneId());

@@ -487,7 +487,7 @@ public:
     SpellCastResult CheckRange(bool strict);
     SpellCastResult CheckPower();
     SpellCastResult CheckRuneCost(uint32 RuneCostID);
-    SpellCastResult CheckCasterAuras(bool preventionOnly) const;
+    SpellCastResult CheckCasterAuras(bool preventionOnly, uint32* mechanic = nullptr) const;
 
     int32 CalculateSpellDamage(uint8 i, Unit const* target) const { return m_caster->CalculateSpellDamage(target, m_spellInfo, i, &m_spellValue->EffectBasePoints[i]); }
 
@@ -580,6 +580,8 @@ public:
     bool IsChannelActive() const { return m_caster->GetUInt32Value(UNIT_CHANNEL_SPELL) != 0; }
     bool IsAutoActionResetSpell() const;
     bool IsIgnoringCooldowns() const;
+    // Whether the cast item grants this spell through a use-spell item enchantment, which owns the spell's cooldown
+    [[nodiscard]] bool IsCastItemUseSpellEnchant() const;
 
     bool IsDeletable() const { return !m_referencedFromCurrentSpell && !m_executedCurrently; }
     void SetReferencedFromCurrent(bool yes) { m_referencedFromCurrentSpell = yes; }

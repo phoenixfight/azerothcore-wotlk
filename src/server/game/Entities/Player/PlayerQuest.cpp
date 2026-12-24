@@ -23,7 +23,9 @@
 #include "GitRevision.h"
 #include "GossipDef.h"
 #include "Group.h"
+#include "Mail.h"
 #include "MapMgr.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PoolMgr.h"
 #include "QuestPackets.h"
@@ -239,7 +241,7 @@ bool Player::CanSeeStartQuest(Quest const* quest)
 {
     if (!sDisableMgr->IsDisabledFor(DISABLE_TYPE_QUEST, quest->GetQuestId(), this) && SatisfyQuestClass(quest, false) && SatisfyQuestRace(quest, false) &&
         SatisfyQuestSkill(quest, false) && SatisfyQuestExclusiveGroup(quest, false) && SatisfyQuestReputation(quest, false) &&
-        SatisfyQuestPreviousQuest(quest, false) && SatisfyQuestNextChain(quest, false) &&
+        SatisfyQuestPreviousQuest(quest, false) && SatisfyQuestTimed(quest, false) && SatisfyQuestNextChain(quest, false) &&
         SatisfyQuestPrevChain(quest, false) && SatisfyQuestBreadcrumb(quest, false) && SatisfyQuestDay(quest, false) && SatisfyQuestWeek(quest, false) &&
         SatisfyQuestMonth(quest, false) && SatisfyQuestSeasonal(quest, false))
     {
@@ -1194,10 +1196,12 @@ bool Player::SatisfyQuestReputation(Quest const* qInfo, bool msg) const
 
 bool Player::SatisfyQuestStatus(Quest const* qInfo, bool msg) const
 {
-    if (GetQuestStatus(qInfo->GetQuestId()) != QUEST_STATUS_NONE)
+    QuestStatus status = GetQuestStatus(qInfo->GetQuestId());
+    if (status != QUEST_STATUS_NONE)
     {
         if (msg)
-            SendCanTakeQuestResponse(INVALIDREASON_QUEST_ALREADY_ON);
+            SendCanTakeQuestResponse(status == QUEST_STATUS_REWARDED ? INVALIDREASON_QUEST_ALREADY_DONE : INVALIDREASON_QUEST_ALREADY_ON);
+
         return false;
     }
     return true;
@@ -1363,7 +1367,12 @@ bool Player::SatisfyQuestDay(Quest const* qInfo, bool msg) const
     {
         uint32 id = GetUInt32Value(PLAYER_FIELD_DAILY_QUESTS_1 + quest_daily_idx);
         if (qInfo->GetQuestId() == id)
+        {
+            if (msg)
+                SendCanTakeQuestResponse(INVALIDREASON_DAILY_QUEST_COMPLETED_TODAY);
+
             return false;
+        }
 
         if (!id)
             have_slot = true;

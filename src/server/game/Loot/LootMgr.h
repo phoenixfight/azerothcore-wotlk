@@ -234,6 +234,7 @@ public:
     [[nodiscard]] bool IsRatesAllowed() const { return m_ratesAllowed; }
 
     friend class LootTemplateCollectItemIdsTest;
+    friend class LootItemStorageTest;
 protected:
     uint32 LoadLootTable();
     void Clear();
@@ -431,11 +432,14 @@ struct Loot
     [[nodiscard]] bool hasItemForAll() const;
     bool hasItemFor(Player* player) const;
     [[nodiscard]] bool hasOverThresholdItem() const;
-    void FillNotNormalLootFor(Player* player);
+    // lootSource is the looted creature or gameobject when the loot follows group rules, nullptr for personal loot.
+    // Under Master Loot, the master looter's list keeps a quest item they cannot loot only if a master-loot candidate
+    // of lootSource can loot it.
+    void FillNotNormalLootFor(Player* player, WorldObject const* lootSource = nullptr);
 
 private:
     QuestItemList* FillFFALoot(Player* player);
-    QuestItemList* FillQuestLoot(Player* player);
+    QuestItemList* FillQuestLoot(Player* player, WorldObject const* lootSource);
     QuestItemList* FillNonQuestNonFFAConditionalLoot(Player* player);
 
     typedef GuidSet PlayersLootingSet;

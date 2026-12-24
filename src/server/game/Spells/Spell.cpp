@@ -48,12 +48,13 @@
 #include "TemporarySummon.h"
 #include "Unit.h"
 #include "Util.h"
-#include "VMapFactory.h"
 #include "Vehicle.h"
+#include "VMapFactory.h"
 #include "World.h"
 #include "WorldPacket.h"
-#include <G3D/g3dmath.h>
+#include <algorithm>
 #include <cmath>
+#include <G3D/g3dmath.h>
 
 /// @todo: this import is not necessary for compilation and marked as unused by the IDE
 //  however, for some reasons removing it would cause a damn linking issue
@@ -3307,10 +3308,35 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
         // prefer the unit original caster, fall back to the WorldObject caster (e.g. GameObject traps)
         WorldObject* caster = m_originalCaster ? m_originalCaster : m_caster;
 
+        // Xinef: if unit == caster - test versus original unit if available
+        Unit* diminishTarget = unit == m_caster && m_targets.GetUnitTarget() ? m_targets.GetUnitTarget() : unit;
+        int32 limitduration = GetDiminishingReturnsLimitDuration(m_diminishGroup, aurSpellInfo);
+
+        // unit is immune to aura if it is diminished to 0 duration
+        // check it first: an immune cast must not refresh or replace an aura that is still active
+        int32 diminishDuration = aurSpellInfo->GetDuration();
+        bool const diminishImmune = m_originalCaster && diminishTarget->ApplyDiminishingToDuration(m_diminishGroup,
+            diminishDuration, m_originalCaster, m_diminishLevel, limitduration) == 0.0f;
+        if (diminishImmune)
+        {
+            if (m_diminishGroup == DIMINISHING_TAUNT)
+                return SPELL_MISS_IMMUNE;
+
+            bool found = false;
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (effectMask & (1 << i) && m_spellInfo->Effects[i].Effect != SPELL_EFFECT_APPLY_AURA)
+                    found = true;
+
+            if (!found)
+                return SPELL_MISS_IMMUNE;
+        }
+
         bool refresh = false;
         bool refreshPeriodic = m_spellInfo->StackAmount < 2 && !HasTriggeredCastFlag(TRIGGERED_NO_PERIODIC_RESET);
-        m_spellAura = Aura::TryRefreshStackOrCreate(aurSpellInfo, effectMask, unit, m_originalCaster,
-                      (aurSpellInfo == m_spellInfo) ? &m_spellValue->EffectBasePoints[0] : &basePoints[0], m_CastItem, caster->GetGUID(), &refresh, refreshPeriodic);
+        if (!diminishImmune)
+            m_spellAura = Aura::TryRefreshStackOrCreate(aurSpellInfo, effectMask, unit, m_originalCaster,
+                (aurSpellInfo == m_spellInfo) ? &m_spellValue->EffectBasePoints[0] : &basePoints[0], m_CastItem,
+                caster->GetGUID(), &refresh, refreshPeriodic);
 
         // xinef: if aura was not refreshed, add proc ex
         if (!refresh)
@@ -3329,68 +3355,47 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
 
             // Now Reduce spell duration using data received at spell hit
             int32 duration = m_spellAura->GetMaxDuration();
-            int32 limitduration = GetDiminishingReturnsLimitDuration(m_diminishGroup, aurSpellInfo);
-
-            // Xinef: if unit == caster - test versus original unit if available
-            float diminishMod = 1.0f;
             if (m_originalCaster)
+                diminishTarget->ApplyDiminishingToDuration(m_diminishGroup, duration, m_originalCaster, m_diminishLevel,
+                    limitduration);
+
+            ((UnitAura*)m_spellAura)->SetDiminishGroup(m_diminishGroup);
+
+            bool positive = m_spellAura->GetSpellInfo()->IsPositive();
+            if (AuraApplication* aurApp = m_spellAura->GetApplicationOfTarget(caster->GetGUID()))
+                positive = aurApp->IsPositive();
+
+            duration = caster->ModSpellDuration(aurSpellInfo, unit, duration, positive, effectMask);
+
+            // xinef: haste affects duration of those spells twice
+            if (m_originalCaster
+                && (m_originalCaster->HasAuraTypeWithAffectMask(SPELL_AURA_PERIODIC_HASTE, aurSpellInfo)
+                || m_spellInfo->HasAttribute(SPELL_ATTR5_SPELL_HASTE_AFFECTS_PERIODIC)))
+                duration = int32(duration * m_originalCaster->GetFloatValue(UNIT_MOD_CAST_SPEED));
+
+            if (m_spellValue->AuraDuration != 0)
             {
-                if (unit == m_caster && m_targets.GetUnitTarget())
-                    diminishMod = m_targets.GetUnitTarget()->ApplyDiminishingToDuration(m_diminishGroup, duration, m_originalCaster, m_diminishLevel, limitduration);
-                else
-                    diminishMod = unit->ApplyDiminishingToDuration(m_diminishGroup, duration, m_originalCaster, m_diminishLevel, limitduration);
-            }
-
-            // unit is immune to aura if it was diminished to 0 duration
-            if (diminishMod == 0.0f)
-            {
-                m_spellAura->Remove();
-                if (m_diminishGroup == DIMINISHING_TAUNT)
-                    return SPELL_MISS_IMMUNE;
-                bool found = false;
-                for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-                    if (effectMask & (1 << i) && m_spellInfo->Effects[i].Effect != SPELL_EFFECT_APPLY_AURA)
-                        found = true;
-                if (!found)
-                    return SPELL_MISS_IMMUNE;
-            }
-            else
-            {
-                ((UnitAura*)m_spellAura)->SetDiminishGroup(m_diminishGroup);
-
-                bool positive = m_spellAura->GetSpellInfo()->IsPositive();
-                if (AuraApplication* aurApp = m_spellAura->GetApplicationOfTarget(caster->GetGUID()))
-                    positive = aurApp->IsPositive();
-
-                duration = caster->ModSpellDuration(aurSpellInfo, unit, duration, positive, effectMask);
-
-                // xinef: haste affects duration of those spells twice
-                if (m_originalCaster && (m_originalCaster->HasAuraTypeWithAffectMask(SPELL_AURA_PERIODIC_HASTE, aurSpellInfo) || m_spellInfo->HasAttribute(SPELL_ATTR5_SPELL_HASTE_AFFECTS_PERIODIC)))
-                    duration = int32(duration * m_originalCaster->GetFloatValue(UNIT_MOD_CAST_SPEED));
-
-                if (m_spellValue->AuraDuration != 0)
+                if (m_spellAura->GetMaxDuration() != -1)
                 {
-                    if (m_spellAura->GetMaxDuration() != -1)
-                    {
-                        m_spellAura->SetMaxDuration(m_spellValue->AuraDuration);
-                    }
-
-                    m_spellAura->SetDuration(m_spellValue->AuraDuration);
-                }
-                else if (duration != m_spellAura->GetMaxDuration())
-                {
-                    m_spellAura->SetMaxDuration(duration);
-                    m_spellAura->SetDuration(duration);
+                    m_spellAura->SetMaxDuration(m_spellValue->AuraDuration);
                 }
 
-                // xinef: apply relic cooldown, imo best place to add this
-                if (m_CastItem && m_CastItem->GetTemplate()->InventoryType == INVTYPE_RELIC && m_triggeredByAuraSpell)
-                    if (unitCaster)
-                        unitCaster->GetSpellHistory()->AddCooldown(SPELL_RELIC_COOLDOWN, m_CastItem->GetEntry(), std::chrono::milliseconds(duration));
-
-                m_spellAura->SetTriggeredByAuraSpellInfo(m_triggeredByAuraSpell.spellInfo);
-                m_spellAura->_RegisterForTargets();
+                m_spellAura->SetDuration(m_spellValue->AuraDuration);
             }
+            else if (duration != m_spellAura->GetMaxDuration())
+            {
+                m_spellAura->SetMaxDuration(duration);
+                m_spellAura->SetDuration(duration);
+            }
+
+            // xinef: apply relic cooldown, imo best place to add this
+            if (m_CastItem && m_CastItem->GetTemplate()->InventoryType == INVTYPE_RELIC && m_triggeredByAuraSpell)
+                if (unitCaster)
+                    unitCaster->GetSpellHistory()->AddCooldown(SPELL_RELIC_COOLDOWN, m_CastItem->GetEntry(),
+                        std::chrono::milliseconds(duration));
+
+            m_spellAura->SetTriggeredByAuraSpellInfo(m_triggeredByAuraSpell.spellInfo);
+            m_spellAura->_RegisterForTargets();
         }
     }
 
@@ -3748,7 +3753,11 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
 
     // don't allow channeled spells / spells with cast time to be casted while moving
     // (even if they are interrupted on moving, spells with almost immediate effect get to have their effect processed before movement interrupter kicks in)
-    if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
+    // creatures run on server splines whenever they chase or follow, so for them only a jump, pull,
+    // knockback or leap arc counts as moving
+    if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster
+        && (unitCaster->IsPlayer() ? unitCaster->isMoving() : unitCaster->IsOnParabolicSpline())
+        && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
     {
         // 1. Has casttime, 2. Or doesn't have flag to allow action during channel
         if (m_casttime || !m_spellInfo->IsActionAllowedChannel())
@@ -4857,7 +4866,7 @@ void Spell::WriteCastResultInfo(WorldPacket& data, Player* caster, SpellInfo con
                 break;
             }
         case SPELL_FAILED_PREVENTED_BY_MECHANIC:
-            data << uint32(spellInfo->Mechanic);
+            data << uint32(param1 ? *param1 : 0); // SpellMechanic.dbc Id
             break;
         case SPELL_FAILED_NEED_EXOTIC_AMMO:
             data << uint32(spellInfo->EquippedItemSubClassMask);
@@ -4945,6 +4954,17 @@ void Spell::SendSpellStart()
     //LOG_DEBUG("spells.aura", "Sending SMSG_SPELL_START id={}", m_spellInfo->Id);
 
     uint32 castFlags = CAST_FLAG_HAS_TRAJECTORY;
+    uint32 schoolImmunityMask = 0;
+    uint32 mechanicImmunityMask = 0;
+    if (unitCaster && m_timer != 0)
+    {
+        schoolImmunityMask = unitCaster->GetSchoolImmunityMask();
+        // The client reads only these two bits, to draw the uninterruptible cast bar.
+        mechanicImmunityMask = uint32(unitCaster->GetMechanicImmunityMask() & ((1ULL << MECHANIC_SILENCE) | (1ULL << MECHANIC_INTERRUPT)));
+    }
+
+    if (schoolImmunityMask || mechanicImmunityMask)
+        castFlags |= CAST_FLAG_IMMUNITY;
 
     if (((IsTriggered() && !m_spellInfo->IsAutoRepeatRangedSpell()) || m_triggeredByAuraSpell) && !m_cast_count && !(m_spellInfo->IsChanneled() || (m_spellInfo->CastTimeEntry && m_spellInfo->CastTimeEntry->CastTime > 0)))
         castFlags |= CAST_FLAG_PENDING;
@@ -5005,10 +5025,10 @@ void Spell::SendSpellStart()
     if (castFlags & CAST_FLAG_PROJECTILE)
         WriteAmmoToPacket(&data);
 
-    if (castFlags & CAST_FLAG_UNKNOWN_23)
+    if (castFlags & CAST_FLAG_IMMUNITY)
     {
-        data << uint32(0);
-        data << uint32(0);
+        data << uint32(schoolImmunityMask);
+        data << uint32(mechanicImmunityMask);
     }
 
     m_caster->SendMessageToSet(&data, true);
@@ -6062,6 +6082,11 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* param1, uint32* param2)
         if (m_spellInfo->ExcludeCasterAuraSpell && unitCaster->HasAura(sSpellMgr->GetSpellIdForDifficulty(m_spellInfo->ExcludeCasterAuraSpell, m_caster)))
             return SPELL_FAILED_CASTER_AURASTATE;
 
+        if (m_spellInfo->MinFactionId)
+            if (Player const* player = unitCaster->ToPlayer())
+                if (player->GetReputationRank(m_spellInfo->MinFactionId) < ReputationRank(m_spellInfo->MinReputation))
+                    return SPELL_FAILED_REPUTATION;
+
         if (reqCombat && unitCaster->IsInCombat() && !m_spellInfo->CanBeUsedInCombat())
             return SPELL_FAILED_AFFECTING_COMBAT;
     }
@@ -6128,7 +6153,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* param1, uint32* param2)
 
     // check spell cast conditions from database
     {
-        ConditionSourceInfo condInfo = ConditionSourceInfo(unitCaster);
+        ConditionSourceInfo condInfo = ConditionSourceInfo(m_caster);
         condInfo.mConditionTargets[1] = m_targets.GetObjectTarget();
         ConditionList conditions = sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_SPELL, m_spellInfo->Id);
         if (!conditions.empty() && !sConditionMgr->IsObjectMeetToConditions(condInfo, conditions))
@@ -6323,12 +6348,28 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* param1, uint32* param2)
         return SPELL_CAST_OK;
     }
 
+    // A spell queued before the owner mounted is not checked by CheckPetCast
+    if (unitCaster && !HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS))
+        if (Pet const* pet = unitCaster->ToPet())
+            if (pet->HasActionsDisabled())
+                return SPELL_FAILED_NOT_MOUNTED;
+
     // xinef: do not skip triggered spells if they posses prevention type (eg. Bladestorm vs Hand of Protection)
     if (!HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS) || (m_spellInfo->PreventionType > SPELL_PREVENTION_TYPE_NONE && m_triggeredByAuraSpell && m_triggeredByAuraSpell.spellInfo->IsPositive()))
     {
-        castResult = CheckCasterAuras(HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS));
+        uint32 mechanic = MECHANIC_NONE;
+        castResult = CheckCasterAuras(HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS), &mechanic);
         if (castResult != SPELL_CAST_OK)
+        {
+            // Name the mechanic to a caller that sends it on, as the client does in its own check
+            if (param1 && mechanic)
+            {
+                *param1 = mechanic;
+                return SPELL_FAILED_PREVENTED_BY_MECHANIC;
+            }
+
             return castResult;
+        }
 
         // xinef: Enraged Regeneration: While this is active, the warrior is blocked from using abilities that trigger being enraged (which would do nothing and waste the cooldowns).
         if (unitCaster && m_spellInfo->Mechanic && m_spellInfo->IsSelfCast()
@@ -6374,9 +6415,12 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* param1, uint32* param2)
             {
                 if (unitCaster->IsInSanctuary() || target->IsInSanctuary())
                 {
-                    // Xinef: fix for duels
-                    Player* player = unitCaster->ToPlayer();
-                    if (!player || !player->duel || target != player->duel->Opponent)
+                    // Xinef: fix for duels, the pets of both players take part in them (see Unit::_IsValidAttackTarget)
+                    Player const* casterPlayer = unitCaster->GetAffectingPlayer();
+                    Player const* targetPlayer = target->GetAffectingPlayer();
+                    if (!casterPlayer || !targetPlayer || !casterPlayer->duel
+                        || casterPlayer->duel->Opponent != targetPlayer
+                        || casterPlayer->duel->State != DUEL_STATE_IN_PROGRESS)
                         return SPELL_FAILED_NOTHING_TO_DISPEL;
                 }
             }
@@ -6993,7 +7037,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* param1, uint32* param2)
                         if (target->GetCharmerGUID())
                             return SPELL_FAILED_CHARMED;
 
-                        if (target->GetOwnerGUID() && target->GetOwnerGUID().IsPlayer())
+                        if (target->GetOwnerGUID() && target->IsCharmedOwnedByPlayerOrPlayer())
                             return SPELL_FAILED_TARGET_IS_PLAYER_CONTROLLED;
 
                         if (target->IsPet() && (!target->GetOwner() || target->GetOwner()->ToPlayer()))
@@ -7167,6 +7211,11 @@ SpellCastResult Spell::CheckPetCast(Unit* target)
         if (!owner->IsAlive() && unitCaster->GetEntry() != 30230) // Rise Ally
             return SPELL_FAILED_CASTER_DEAD;
 
+    // Before the range check in CheckCast, which would queue an order out of range and could send the pet there
+    if (Pet const* pet = unitCaster->ToPet())
+        if (pet->HasActionsDisabled())
+            return SPELL_FAILED_NOT_MOUNTED;
+
     if (!target && m_targets.GetUnitTarget())
         target = m_targets.GetUnitTarget();
 
@@ -7193,7 +7242,59 @@ SpellCastResult Spell::CheckPetCast(Unit* target)
     return CheckCast(true);
 }
 
-SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
+namespace
+{
+    uint32 GetMechanic(AuraEffect const* aurEff)
+    {
+        return aurEff->GetSpellInfo()->GetEffectMechanic(aurEff->GetEffIndex());
+    }
+
+    // The client goes through its aura slots in order and takes the first effect of the type
+    AuraEffect const* GetFirstAuraInSlotOrder(Unit const* caster, AuraType type)
+    {
+        auto slotOf = [caster](AuraEffect const* aurEff) -> uint8
+        {
+            AuraApplication const* aurApp = aurEff->GetBase()->GetApplicationOfTarget(caster->GetGUID());
+            return aurApp ? aurApp->GetSlot() : uint8(MAX_AURAS);
+        };
+
+        Unit::AuraEffectList const& auras = caster->GetAuraEffectsByType(type);
+        auto itr = std::min_element(auras.begin(), auras.end(),
+            [&slotOf](AuraEffect const* left, AuraEffect const* right) { return slotOf(left) < slotOf(right); });
+
+        return itr != auras.end() ? *itr : nullptr;
+    }
+
+    // The aura behind the unit flag that made a cast fail, null when something else set the flag (e.g. logging out)
+    AuraEffect const* GetPreventingAura(Unit const* caster, SpellCastResult reason)
+    {
+        // A pacify and silence aura with a mechanic goes before a plain silence or pacify, as in the client
+        auto preferPacifySilence = [caster](AuraType plainType) -> AuraEffect const*
+        {
+            AuraEffect const* plain = GetFirstAuraInSlotOrder(caster, plainType);
+            AuraEffect const* pacifySilence = GetFirstAuraInSlotOrder(caster, SPELL_AURA_MOD_PACIFY_SILENCE);
+            return pacifySilence && (!plain || GetMechanic(pacifySilence)) ? pacifySilence : plain;
+        };
+
+        switch (reason)
+        {
+            case SPELL_FAILED_STUNNED:
+                return GetFirstAuraInSlotOrder(caster, SPELL_AURA_MOD_STUN);
+            case SPELL_FAILED_CONFUSED:
+                return GetFirstAuraInSlotOrder(caster, SPELL_AURA_MOD_CONFUSE);
+            case SPELL_FAILED_FLEEING:
+                return GetFirstAuraInSlotOrder(caster, SPELL_AURA_MOD_FEAR);
+            case SPELL_FAILED_SILENCED:
+                return preferPacifySilence(SPELL_AURA_MOD_SILENCE);
+            case SPELL_FAILED_PACIFIED:
+                return preferPacifySilence(SPELL_AURA_MOD_PACIFY);
+            default:
+                return nullptr;
+        }
+    }
+}
+
+SpellCastResult Spell::CheckCasterAuras(bool preventionOnly, uint32* mechanic /*= nullptr*/) const
 {
     Unit* unitCaster = m_caster->ToUnit();
     if (!unitCaster)
@@ -7234,6 +7335,16 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
 
     // Check whether the cast should be prevented by any state you might have.
     SpellCastResult prevented_reason = SPELL_CAST_OK;
+    AuraEffect const* preventingAura = nullptr;
+
+    auto preventedBy = [mechanic](AuraEffect const* aurEff, SpellCastResult reason)
+    {
+        if (mechanic && aurEff)
+            *mechanic = GetMechanic(aurEff);
+
+        return reason;
+    };
+
     // Have to check if there is a stun aura. Otherwise will have problems with ghost aura apply while logging out
     uint32 unitflag = unitCaster->GetUnitFlags();     // Get unit state
 
@@ -7264,6 +7375,7 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
                     if ((*i)->GetSpellInfo()->GetAllEffectsMechanicMask() && !((*i)->GetSpellInfo()->GetAllEffectsMechanicMask() & mask))
                     {
                         foundNotStun = true;
+                        preventingAura = *i;
                         break;
                     }
                 }
@@ -7273,10 +7385,6 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
             else
                 prevented_reason = SPELL_FAILED_STUNNED;
         }
-        else if (unitflag & UNIT_FLAG_CONFUSED && !m_spellInfo->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED))
-            prevented_reason = SPELL_FAILED_CONFUSED;
-        else if (unitflag & UNIT_FLAG_FLEEING && !m_spellInfo->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING))
-            prevented_reason = SPELL_FAILED_FLEEING;
     }
 
     // Xinef: if there is no prevented_reason, check prevention types
@@ -7286,6 +7394,15 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
             prevented_reason = SPELL_FAILED_SILENCED;
         else if (unitflag & UNIT_FLAG_PACIFIED && m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_PACIFY)
             prevented_reason = SPELL_FAILED_PACIFIED;
+    }
+
+    // Being usable in one state doesn't make a spell usable in another one that is active at the same time
+    if (!preventionOnly && prevented_reason == SPELL_CAST_OK)
+    {
+        if (unitflag & UNIT_FLAG_FLEEING && !m_spellInfo->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING))
+            prevented_reason = SPELL_FAILED_FLEEING;
+        else if (unitflag & UNIT_FLAG_CONFUSED && !m_spellInfo->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED))
+            prevented_reason = SPELL_FAILED_CONFUSED;
     }
 
     // Attr must make flag drop spell totally immune from all effects
@@ -7325,24 +7442,24 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
                                         mask |= (1ULL << MECHANIC_SAPPED) | (1ULL << MECHANIC_FEAR);
 
                                     if (!usableInStun || !(auraInfo->GetAllEffectsMechanicMask() & mask))
-                                        return SPELL_FAILED_STUNNED;
+                                        return preventedBy(part, SPELL_FAILED_STUNNED);
                                     break;
                                 }
                             case SPELL_AURA_MOD_CONFUSE:
                                 if (!m_spellInfo->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED))
-                                    return SPELL_FAILED_CONFUSED;
+                                    return preventedBy(part, SPELL_FAILED_CONFUSED);
                                 break;
                             case SPELL_AURA_MOD_FEAR:
                                 if (!m_spellInfo->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING))
-                                    return SPELL_FAILED_FLEEING;
+                                    return preventedBy(part, SPELL_FAILED_FLEEING);
                                 break;
                             case SPELL_AURA_MOD_SILENCE:
                             case SPELL_AURA_MOD_PACIFY:
                             case SPELL_AURA_MOD_PACIFY_SILENCE:
                                 if (m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_PACIFY)
-                                    return SPELL_FAILED_PACIFIED;
+                                    return preventedBy(part, SPELL_FAILED_PACIFIED);
                                 else if (m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
-                                    return SPELL_FAILED_SILENCED;
+                                    return preventedBy(part, SPELL_FAILED_SILENCED);
                                 break;
                             default:
                                 break;
@@ -7353,7 +7470,12 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
         }
         // You are prevented from casting and the spell casted does not grant immunity. Return a failed error.
         else
-            return prevented_reason;
+        {
+            if (!preventingAura)
+                preventingAura = GetPreventingAura(unitCaster, prevented_reason);
+
+            return preventedBy(preventingAura, prevented_reason);
+        }
     }
     return SPELL_CAST_OK;
 }
@@ -7400,6 +7522,12 @@ bool Spell::CanAutoCast(Unit* target)
                         return false;
                     break;
                 case SPELL_GROUP_STACK_RULE_EXCLUSIVE_SAME_EFFECT:
+                    // A stronger buff on the pet only suppresses the overlapping effect on that pet.
+                    // Allies can still benefit from the area aura (e.g. Fel Intelligence).
+                    if (target == m_caster && spellEffectInfo.IsAreaAuraEffect())
+                        break;
+
+                    [[fallthrough]];
                 case SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST:
                     // A stronger aura must not prevent the spell's direct damage.
                     if (!dealsDirectDamage && abs(spellEffectInfo.BasePoints) <= abs((*auraIt)->GetAmount()))
@@ -7821,8 +7949,11 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
             case SPELL_EFFECT_CREATE_ITEM:
             case SPELL_EFFECT_CREATE_ITEM_2:
             {
-                // m_targets.GetUnitTarget() means explicit cast, otherwise we dont check for possible equip error
-                Unit* target = m_targets.GetUnitTarget() ? m_targets.GetUnitTarget() : player;
+                // A caster-targeted effect fills the caster's bags even when the spell has an explicit unit target
+                Unit* target = player;
+                if (m_targets.GetUnitTarget() && m_spellInfo->Effects[i].TargetA.GetTarget() != TARGET_UNIT_CASTER)
+                    target = m_targets.GetUnitTarget();
+
                 if (target->IsPlayer() && !IsTriggered())
                 {
                     // SPELL_EFFECT_CREATE_ITEM_2 differs from SPELL_EFFECT_CREATE_ITEM in that it picks the random item to create from a pool of potential items,
@@ -8468,6 +8599,12 @@ bool Spell::CheckEffectTarget(Unit const* target, uint32 eff) const
     if (m_spellInfo->HasAttribute(SPELL_ATTR2_IGNORE_LINE_OF_SIGHT) || (target->IsCreature() && target->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && (m_spellInfo->Effects[eff].TargetA.GetCheckType() == TARGET_CHECK_ENTRY || m_spellInfo->Effects[eff].TargetB.GetCheckType() == TARGET_CHECK_ENTRY)))
         return true;
 
+    // Members of a party or raid class area around the spell target (Prayer of Healing, Greater Blessings) need no
+    // line of sight. Only the spell target does, which CheckCast checks.
+    for (SpellImplicitTargetInfo const& targetInfo : { m_spellInfo->Effects[eff].TargetA, m_spellInfo->Effects[eff].TargetB })
+        if (targetInfo.GetTarget() == TARGET_UNIT_LASTTARGET_AREA_PARTY || targetInfo.GetTarget() == TARGET_UNIT_TARGET_AREA_RAID_CLASS)
+            return true;
+
      // if spell is triggered, need to check for LOS disable on the aura triggering it and inherit that behaviour
     if (IsTriggered() && m_triggeredByAuraSpell && (m_triggeredByAuraSpell.spellInfo->HasAttribute(SPELL_ATTR2_IGNORE_LINE_OF_SIGHT) ||
         sDisableMgr->IsDisabledFor(DISABLE_TYPE_SPELL, m_triggeredByAuraSpell.spellInfo->Id, nullptr, SPELL_DISABLE_LOS)))
@@ -8581,6 +8718,26 @@ bool Spell::IsNextMeleeSwingSpell() const
 bool Spell::IsIgnoringCooldowns() const
 {
     return HasTriggeredCastFlag(TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD) != 0;
+}
+
+bool Spell::IsCastItemUseSpellEnchant() const
+{
+    if (!m_CastItem || !m_spellInfo)
+        return false;
+
+    for (uint8 slot = 0; slot < MAX_ENCHANTMENT_SLOT; ++slot)
+    {
+        uint32 const enchantId = m_CastItem->GetEnchantmentId(EnchantmentSlot(slot));
+        SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchantId);
+        if (!enchant)
+            continue;
+
+        for (uint8 effect = 0; effect < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++effect)
+            if (enchant->type[effect] == ITEM_ENCHANTMENT_TYPE_USE_SPELL && enchant->spellid[effect] == m_spellInfo->Id)
+                return true;
+    }
+
+    return false;
 }
 
 bool Spell::IsAutoActionResetSpell() const
@@ -9434,9 +9591,13 @@ void Spell::TriggerGlobalCooldown()
             gcd = MAX_GCD;
     }
 
+    Optional<SystemTimePoint> earliestStart;
+    if (Player* player = unitCaster->ToPlayer(); player && !IsTriggered())
+        earliestStart = player->GetQueuedCastEarliestGcdStart();
+
     // Only players or controlled units have global cooldown
     if (unitCaster->GetCharmInfo() || unitCaster->IsPlayer())
-        unitCaster->GetSpellHistory()->AddGlobalCooldown(m_spellInfo, gcd);
+        unitCaster->GetSpellHistory()->AddGlobalCooldown(m_spellInfo, gcd, earliestStart);
 }
 
 void Spell::CancelGlobalCooldown()
