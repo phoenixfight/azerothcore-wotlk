@@ -23,4 +23,13 @@
 #include "ScriptedGossip.h"
 #include "ScriptMgr.h"
 
+// Upstream AzerothCore no longer pulls these in transitively through ObjectMgr.h;
+// mod-playerbots master relies on them from the module PCH.
+#include "Battleground.h"
+#include "CharacterCache.h"
+#include "DBCStores.h"
+#include "SpellInfo.h"
+#include "WorldConfig.h"
+#include "WorldSession.h"
+
 #endif

@@ -325,6 +325,15 @@ set_target_properties(modules
 #   add_cxx_pch("${ALL_SCRIPT_PROJECTS}" ${PRIVATE_PCH_HEADER})
 # endif()
 
+# add_cxx_pch is disabled upstream, but mod-playerbots master still relies on the
+# module PCH for transitive core includes. Force-include the same header instead.
+if (MSVC AND USE_SCRIPTPCH)
+  target_compile_options(modules PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/ModulesPCH.h")
+  foreach(SCRIPT_MODULE ${DYNAMIC_SCRIPT_MODULE_PROJECTS})
+    target_compile_options(${SCRIPT_MODULE} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/ModulesPCH.h")
+  endforeach()
+endif()
+
 # Remove all shared libraries in the installl directory which
 # are contained in the static library already.
 if (DISABLED_SCRIPT_MODULE_PROJECTS)
