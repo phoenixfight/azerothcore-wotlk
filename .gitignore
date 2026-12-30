@@ -6,6 +6,10 @@
 /conf/*
 !/conf/dist
 /modules/*
+# Vendor the Playerbots module source in the merged branch (adaptation patches included).
+!/modules/mod-playerbots/
+!/modules/mod-playerbots/**
+/modules/mod-playerbots/.git
 !/modules/*.md
 !/modules/*.sh
 !/modules/CMakeLists.txt
