@@ -23,6 +23,8 @@ fi
 
 time cmake ../../../ \
 -DTOOLS_BUILD=all \
+-DTOOLS=1 \
+-DBUILD_TESTING=0 \
 -DSCRIPTS=static \
 -DCMAKE_BUILD_TYPE=Release \
 -DMYSQL_ADD_INCLUDE_PATH=$mysql_include_path \

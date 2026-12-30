@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Pet.h"
@@ -34,6 +35,7 @@
 #include "Util.h"
 #include "Vehicle.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -629,7 +631,7 @@ void WorldSession::HandleLootRoll(WorldPacket& recvData)
     ObjectGuid guid;
     uint32 itemSlot;
     uint8  rollType;
-    recvData >> guid;                  // guid of the item rolled
+    recvData >> guid;                  // guid of the looted object
     recvData >> itemSlot;
     recvData >> rollType;              // 0: pass, 1: need, 2: greed
 
@@ -646,7 +648,7 @@ void WorldSession::HandleLootRoll(WorldPacket& recvData)
         rollType = ROLL_PASS;
     }
 
-    if (!group->CountRollVote(GetPlayer()->GetGUID(), guid, rollType))
+    if (!group->CountRollVote(GetPlayer()->GetGUID(), guid, rollType, itemSlot))
         return;
 
     switch (rollType)
@@ -714,7 +716,7 @@ void WorldSession::HandleRaidTargetUpdateOpcode(WorldPacket& recvData)
         ObjectGuid guid;
         recvData >> guid;
 
-        if (guid.IsPlayer())
+        if (guid.IsPlayer() && !group->IsMember(guid))
         {
             Player* target = ObjectAccessor::FindConnectedPlayer(guid);
 
@@ -755,7 +757,7 @@ void WorldSession::HandleGroupChangeSubGroupOpcode(WorldPacket& recvData)
 {
     // we will get correct pointer for group here, so we don't have to check if group is BG raid
     Group* group = GetPlayer()->GetGroup();
-    if (!group)
+    if (!group || !group->isRaidGroup())
         return;
 
     std::string name;
@@ -771,7 +773,11 @@ void WorldSession::HandleGroupChangeSubGroupOpcode(WorldPacket& recvData)
         return;
 
     if (!group->HasFreeSlotSubGroup(groupNr))
+    {
+        // The client already shows the member in the new group, the list puts it back
+        group->SendUpdateToPlayer(senderGuid);
         return;
+    }
 
     Player* movedPlayer = ObjectAccessor::FindPlayerByName(name, false);
     ObjectGuid guid;
@@ -823,20 +829,26 @@ void WorldSession::HandlePartyAssignmentOpcode(WorldPacket& recvData)
     recvData >> assignment >> apply;
     recvData >> guid;
 
+    GroupMemberFlags flag;
     switch (assignment)
     {
         case GROUP_ASSIGN_MAINASSIST:
-            group->RemoveUniqueGroupMemberFlag(MEMBER_FLAG_MAINASSIST);
-            group->SetGroupMemberFlag(guid, apply, MEMBER_FLAG_MAINASSIST);
+            flag = MEMBER_FLAG_MAINASSIST;
             break;
         case GROUP_ASSIGN_MAINTANK:
-            group->RemoveUniqueGroupMemberFlag(MEMBER_FLAG_MAINTANK);           // Remove main assist flag from current if any.
-            group->SetGroupMemberFlag(guid, apply, MEMBER_FLAG_MAINTANK);
-        default:
+            flag = MEMBER_FLAG_MAINTANK;
             break;
+        default:
+            return;
     }
 
-    group->SendUpdate();
+    if (!apply && guid.IsEmpty())
+    {
+        group->RemoveUniqueGroupMemberFlag(flag);
+        group->SendUpdate();
+    }
+    else
+        group->SetGroupMemberFlag(guid, apply, flag);
 }
 
 void WorldSession::HandleRaidReadyCheckOpcode(WorldPacket& recvData)
@@ -1055,6 +1067,17 @@ void WorldSession::BuildPartyMemberStatsChangedPacket(Player* player, WorldPacke
         else
             *data << uint32(0);
     }
+}
+
+void Group::SyncSentPartyAuras(Player* player)
+{
+    uint32 const mask = player->GetGroupUpdateFlag();
+    if (mask & GROUP_UPDATE_FLAG_AURAS)
+        player->SetSentPartyAuras(BuildPartyMemberAuraList(player));
+
+    if (mask & GROUP_UPDATE_FLAG_PET_AURAS)
+        if (Pet* pet = player->GetPet())
+            pet->SetSentPartyAuras(BuildPartyMemberAuraList(pet));
 }
 
 /*this procedure handles clients CMSG_REQUEST_PARTY_MEMBER_STATS request*/
@@ -1279,6 +1302,5 @@ void WorldSession::HandleGroupSwapSubGroupOpcode(WorldPacket& recv_data)
         return;
     }
 
-    group->ChangeMembersGroup(guid1, groupId2);
-    group->ChangeMembersGroup(guid2, groupId1);
+    group->SwapMembersGroup(guid1, guid2);
 }

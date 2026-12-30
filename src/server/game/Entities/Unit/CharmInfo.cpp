@@ -85,10 +85,14 @@ void CharmInfo::InitPossessCreateSpells()
             uint32 spellId = _unit->ToCreature()->m_spells[i];
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
             if (spellInfo)
+            {
                 if (spellInfo->IsPassive())
                     _unit->CastSpell(_unit, spellInfo, true);
-
-            AddSpellToActionBar(spellInfo, ACT_PASSIVE, i);
+                else
+                    AddSpellToActionBar(spellInfo, ActiveStates(i + 8), i);
+            }
+            else if (i == ACTION_BAR_INDEX_START)
+                SetActionBar(ACTION_BAR_INDEX_START, COMMAND_ATTACK, ACT_COMMAND);
         }
     }
     else
@@ -120,12 +124,8 @@ void CharmInfo::InitCharmCreateSpells()
         }
         else
         {
-            _charmspells[i].SetActionAndType(spellId, ACT_DISABLED);
-
             ActiveStates newstate = spellInfo->IsAutocastable() ? ACT_ENABLED : ACT_PASSIVE;
-
-            if (newstate == ACT_ENABLED)
-                ToggleCreatureAutocast(spellInfo, true);
+            _charmspells[i].SetActionAndType(spellId, newstate);
 
             AddSpellToActionBar(spellInfo, newstate);
         }

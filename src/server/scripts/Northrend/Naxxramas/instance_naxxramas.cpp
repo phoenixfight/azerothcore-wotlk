@@ -17,6 +17,7 @@
 
 #include "AreaTriggerScript.h"
 #include "CreatureScript.h"
+#include "GameObject.h"
 #include "InstanceMapScript.h"
 #include "InstanceScript.h"
 #include "ObjectAccessor.h"
@@ -159,6 +160,8 @@ static ObjectData const creatureData[]
     { NPC_SAPPHIRON,       DATA_SAPPHIRON_BOSS       },
     { NPC_KELTHUZAD,       DATA_KELTHUZAD_BOSS       },
     { NPC_LICH_KING,       DATA_LICH_KING_BOSS       },
+    { NPC_ANUBREKHAN,      DATA_ANUBREKHAN_BOSS      },
+    { NPC_FAERLINA,        DATA_FAERLINA_BOSS        },
     { 0,                   0                         }
 };
 
